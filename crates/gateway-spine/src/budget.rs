@@ -44,15 +44,23 @@ impl BudgetLedger {
         Self::default()
     }
 
-    /// Seed or restore a key's budget and prior spend.
+    /// Seed or restore a key's budget and prior spend. `reserved` is derived
+    /// from any live reservations for this key, so updating a key's budget
+    /// mid-flight never silently drops in-flight reservation holds.
     pub fn set_budget(&self, key_id: &str, budget: Option<Usd>, spent: Usd) {
         let mut g = self.inner.lock().unwrap();
+        let reserved: Usd = g
+            .reservations
+            .values()
+            .filter(|r| r.key_id == key_id)
+            .map(|r| r.estimate)
+            .sum();
         g.budgets.insert(
             key_id.to_string(),
             KeyBudget {
                 budget,
                 spent,
-                reserved: Usd::ZERO,
+                reserved,
             },
         );
     }
@@ -203,5 +211,26 @@ mod tests {
             l.commit(r, Usd::from_micros(1)),
             Err(SpineError::NoSuchReservation)
         ));
+    }
+    #[test]
+    fn set_budget_does_not_wipe_live_reservations() {
+        let l = BudgetLedger::new();
+        l.set_budget("k", Some(Usd::from_dollars_f64(10.0)), Usd::ZERO);
+
+        // A request reserves $3 — this reservation is now "live" in g.reservations.
+        let _r1 = l.reserve("k", Usd::from_dollars_f64(3.0)).unwrap();
+        assert_eq!(l.reserved("k"), Usd::from_dollars_f64(3.0));
+
+        // Admin updates the key's budget while that reservation is still in flight.
+        l.set_budget("k", Some(Usd::from_dollars_f64(20.0)), Usd::ZERO);
+
+        // BUG: reserved silently resets to zero even though the reservation
+        // still exists in g.reservations. A correct implementation would derive
+        // reserved from the live reservations and still show $3.00 here.
+        assert_eq!(
+            l.reserved("k"),
+            Usd::from_dollars_f64(3.0),
+            "reserved should reflect the live reservation, not reset to zero"
+        );
     }
 }
