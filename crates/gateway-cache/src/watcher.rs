@@ -45,6 +45,12 @@ impl RegistryWatcher {
             .watch(registry.catalog_path(), RecursiveMode::NonRecursive)
             .map_err(|e| CacheError::RegistrySource(e.to_string()))?;
 
+        if let Some(overrides) = registry.overrides_path() {
+            watcher
+                .watch(overrides, RecursiveMode::NonRecursive)
+                .map_err(|e| CacheError::RegistrySource(e.to_string()))?;
+        }
+
         Ok(Self { _watcher: watcher })
     }
 }
@@ -114,6 +120,41 @@ mod tests {
         assert_eq!(
             seen, 2,
             "watcher should have reloaded the registry after the edit"
+        );
+    }
+    #[test]
+    fn edit_to_overrides_file_triggers_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("models.json");
+        let overrides = dir.path().join("overrides.json");
+        write(
+            &catalog,
+            r#"[{"id":"a","provider":"x","input":1.0,"output":1.0}]"#,
+        );
+        write(&overrides, r#"[]"#); // no overrides yet
+
+        let hot = Arc::new(HotRegistry::new(&catalog, Some(overrides.clone())));
+        let _w = RegistryWatcher::start(Arc::clone(&hot)).unwrap();
+        assert_eq!(hot.current().len(), 1);
+
+        // Edit ONLY the overrides file — add a brand-new model via override.
+        write(
+            &overrides,
+            r#"[{"id":"b","provider":"x","input":2.0,"output":2.0}]"#,
+        );
+
+        let mut seen = 0;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            seen = hot.current().len();
+            if seen == 2 {
+                break;
+            }
+        }
+        assert_eq!(
+            seen, 2,
+            "editing the overrides file alone should trigger a reload, \
+             but the watcher only watches the catalog path"
         );
     }
 }

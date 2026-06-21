@@ -62,6 +62,9 @@ impl HotRegistry {
     pub fn catalog_path(&self) -> &Path {
         &self.catalog_path
     }
+    pub fn overrides_path(&self) -> Option<&Path> {
+        self.overrides_path.as_deref()
+    }
 }
 
 #[cfg(test)]
